@@ -26,9 +26,7 @@ jobs:
         run: |
           set -euo pipefail
           curl -qfsSL --proto '=https' --proto-redir '=https' --retry 2 'https://raw.githubusercontent.com/dreamhunter2333/cloudflare_temp_email/7145d48eecbba2d54dbff9f2eec1065ca381c93a/db/schema.sql' -o fixtures.sql
-          mf="$(npm view wrangler@4.171.0 dependencies.miniflare)"
-          [[ "$mf" =~ ^4\.[0-9]+\.[0-9]+$ ]]
-          npm install --ignore-scripts --no-audit --no-fund --no-save "miniflare@$mf"
+          npm install --ignore-scripts --no-audit --no-fund --no-save miniflare@5.20261201.0-beta
           node --input-type=module <<'NODE'
           import {Miniflare} from 'miniflare';
           import assert from 'node:assert/strict';
