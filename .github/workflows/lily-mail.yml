@@ -45,5 +45,37 @@ jobs:
                       req=urllib.request.Request(base+'/d1/database/'+db,headers={'Authorization':'Bearer '+token})
                       with urllib.request.urlopen(req,timeout=20) as r: json.load(r)
                       print('D1 metadata verified')
-              except Exception as e:print(label,'check failed',getattr(e,'code','no response'))
+              except Exception as e:
+                  numbers=[]
+                  if hasattr(e,'read'):
+                      try:numbers=[int(x['code']) for x in json.loads(e.read()).get('errors',[])]
+                      except Exception:pass
+                  print(label,'check failed',getattr(e,'code','no response'),numbers)
+          import html.parser
+          class Config(html.parser.HTMLParser):
+              def handle_starttag(self,tag,attrs):
+                  self.extract=tag=='script' and dict(attrs).get('id')=='app-config'
+              def handle_data(self,s):
+                  if getattr(self,'extract',False):
+                      a=json.loads(s)
+                      print('active public fields', sorted(k for k,v in a.items() if v and k in ['API_BASE','DEFAULT_LANG','CF_WEB_ANALY_TOKEN','GOOGLE_AD_CLIENT','GOOGLE_AD_SLOT','IS_TELEGRAM']))
+          for path in ['https://mail.lily.lat/','https://mail-api.lilyya.top/health_check','https://mail-api.lilyya.top/open_api/settings']:
+              try:
+                  with urllib.request.urlopen(path,timeout=12) as q: data=q.read().decode()
+                  if 'open_api' in path:
+                      a=json.loads(data)
+                      print('site version',a.get('version'),'private',a.get('needAuth'))
+                  elif 'health' in path: print('health ok',data.strip()=='OK')
+                  else:
+                      print('site frontend reachable',len(data)>100,'runtime overrides','app-config' in data)
+                      Config().feed(data)
+              except Exception as e:print('probe failed',getattr(e,'code','no response'))
           PY
+      - name: Stage only verified public release files
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: mail-official-v1.15.0
+          retention-days: 1
+          path: |
+            worker.js
+            frontend.zip
