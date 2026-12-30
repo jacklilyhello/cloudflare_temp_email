@@ -1,0 +1,78 @@
+name: Lily Mail callback verification
+on:
+  push:
+    branches: ['lily/stable-mail-1.15.0']
+    paths: ['.github/workflows/lily-registration.yml']
+permissions: {}
+concurrency: lily-mail-callback
+jobs:
+  verify:
+    if: github.repository == 'jacklilyhello/cloudflare_temp_email'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Verify official callback without logging credentials
+        shell: bash
+        env:
+          CF_ACCESS: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -eu
+          python3 -I - <<'PY'
+          import http.client as http, os, re, sys, json, hashlib
+          account=os.environ["ACCOUNT"].strip()
+          auth=os.environ["CF_ACCESS"].strip()
+          step="preflight"
+          def check(ok):
+              if not ok: raise ValueError()
+          def digest(s): return hashlib.sha256(s.encode()).hexdigest()
+          def request(host,path,body=None,headers=None):
+              c=http.HTTPSConnection(host,timeout=18)
+              try:
+                  h={"Content-Type":"application/json",**(headers or {})}
+                  c.request('GET' if body is None else 'POST',path,None if body is None else json.dumps(body),h)
+                  r=c.getresponse()
+                  check(200<=r.status<300)
+                  msg=json.loads(r.read())
+                  check(msg.get('success',msg.get('ok')) is True)
+                  return msg['result']
+              finally: c.close()
+          def cf(path):
+              return request("api.cloudflare.com","/client/v4/accounts/"+account+"/workers/scripts/temp-email/"+path,headers={"Authorization":"Bearer "+auth})
+          def tg(action,data=None):
+              return request("api.telegram.org","/bot"+bot+"/"+action,data or {})
+          try:
+              check(digest(account)=='ffdbf3dd5d042c6edb68d7f628998a69a22320b0199775bfda9f97593136e508')
+              step="versions"
+              active=cf("deployments")["deployments"][0]["versions"]
+              check(len(active)==1 and active[0]["percentage"]==100)
+              check(digest(active[0]["version_id"])=="1bfedab1f714c9bea16c1e0ba4877736f4419b22c077eb0678c49fbb70c36acd")
+              ids={digest(v["id"]):v["id"] for v in cf("versions")["items"]}
+              def bindings(version):
+                  return {b["name"]:b for b in cf("versions/"+ids[version])["resources"]["bindings"]}
+              primary=bindings('1c883edee4ef6285cd62eeb56959f5ee58e98382ffd21b66201b729cf1dda973')
+              previous=bindings('07790953f095123f8426b178e62072a04bae2cf07a66bea81886883a93778373')
+              original=bindings('1bfedab1f714c9bea16c1e0ba4877736f4419b22c077eb0678c49fbb70c36acd')
+              step="configuration"
+              check(digest(primary["DB"]["id"])=='ab1466e4369533e9f9e471b79098542307c0ab52dac12df23f92373bb51c04cd')
+              bot=primary["TELEGRAM_BOT_TOKEN"]["text"]
+              secret=primary["TELEGRAM_WEBHOOK_SECRET"]["text"]
+              check(bot==original["TELEGRAM_BOT_TOKEN"]["text"]==previous["TELEGRAM_BOT_TOKEN"]["text"])
+              check(secret==previous["TELEGRAM_WEBHOOK_SECRET"]["text"])
+              check(re.fullmatch('[0-9]+:[0-9A-Za-z_-]+',bot) and re.fullmatch('[a-f0-9]{64}',secret))
+              url="https://mail-api.lilyya.top/telegram/webhook"
+              check(primary["BACKEND_URL"]["text"]+"/telegram/webhook"==url)
+              step="identity"
+              who=tg("getMe")
+              check(who['is_bot'] and str(who['id'])==bot.split(':')[0])
+              step="callback"
+              old=tg("getWebhookInfo")
+              current='same' if old["url"]==url else ('none' if not old['url'] else 'other')
+              print('Registration check:',current,'certificate',bool(old['has_custom_certificate']),'pending',int(old['pending_update_count']),'limit',int(old.get('max_connections',40)),'types',len(old.get('allowed_updates',[])),'error_timestamp',int(old.get('last_error_date',0)),flush=True)
+              check(current in ('same','none') and not old["has_custom_certificate"])
+              pass
+              print('Registration step verified')
+          except BaseException:
+              print("Stopped during",step)
+              sys.exit(1)
+          PY
