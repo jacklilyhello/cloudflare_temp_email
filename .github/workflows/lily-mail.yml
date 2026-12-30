@@ -34,6 +34,7 @@ jobs:
           import {DatabaseSync} from 'node:sqlite';
           registerHooks({resolve(id,ctx,next){if(id==='cloudflare:sockets')return {url:'data:text/javascript,export function connect(){throw Error("network disabled")}',shortCircuit:true};return next(id,ctx)}});
           globalThis.fetch=async()=>{throw Error('External call in isolated test')};
+          globalThis.self=globalThis;
           globalThis.require=createRequire(import.meta.url);
           fs.copyFileSync('worker.js','worker.mjs');
           const worker=(await import('./worker.mjs')).default;
