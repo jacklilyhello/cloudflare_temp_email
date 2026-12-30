@@ -21,61 +21,38 @@ jobs:
           echo 'c6d9592ae3be56c5e5d018231d57a31d74bb211de42116dccd17958733fe2244  worker.js' | sha256sum -c -
           echo 'd1bf6b0c9bc1bdb728182aea12a67482132018313294029b647995955fef67e8  frontend.zip' | sha256sum -c -
           unzip -tq frontend.zip
-      - name: Check existing deployment access without changing production
-        env:
-          CF_ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          HAS_MAIL_KEY: ${{ secrets.MAIL_PROCESSING_API_KEY != '' }}
+      - name: Prepare direct upload manifest for official static assets
+        shell: bash
         run: |
           set -euo pipefail
-          python3 - <<'PY'
-          import json, os, re, urllib.request
-          account,token = os.getenv('CF_ACCOUNT','').strip(),os.getenv('CF_TOKEN','').strip()
-          print('Dedicated key present:',os.getenv('HAS_MAIL_KEY'))
-          if not re.fullmatch('[a-f0-9]{32}',account) or not token:raise SystemExit('No deployment access')
-          base='https://api.cloudflare.com/client/v4/accounts/'+account
-          for label,path in [('Worker','/workers/scripts/temp-email/settings'),('Pages','/pages/projects/temp-email-lily')]:
-              try:
-                  req=urllib.request.Request(base+path,headers={'Authorization':'Bearer '+token})
-                  with urllib.request.urlopen(req,timeout=20) as r: data=json.load(r)['result']
-                  print(label,'verified')
-                  if label=='Worker':
-                      db=next(b['id'] for b in data['bindings'] if b['name']=='DB' and b['type']=='d1')
-                      if not re.fullmatch('[a-f0-9-]{36}',db):raise ValueError()
-                      req=urllib.request.Request(base+'/d1/database/'+db,headers={'Authorization':'Bearer '+token})
-                      with urllib.request.urlopen(req,timeout=20) as r: json.load(r)
-                      print('D1 metadata verified')
-              except Exception as e:
-                  numbers=[]
-                  if hasattr(e,'read'):
-                      try:numbers=[int(x['code']) for x in json.loads(e.read()).get('errors',[])]
-                      except Exception:pass
-                  print(label,'check failed',getattr(e,'code','no response'),numbers)
-          import html.parser
-          class Config(html.parser.HTMLParser):
-              def handle_starttag(self,tag,attrs):
-                  self.extract=tag=='script' and dict(attrs).get('id')=='app-config'
-              def handle_data(self,s):
-                  if getattr(self,'extract',False):
-                      a=json.loads(s)
-                      print('active public fields', sorted(k for k,v in a.items() if v and k in ['API_BASE','DEFAULT_LANG','CF_WEB_ANALY_TOKEN','GOOGLE_AD_CLIENT','GOOGLE_AD_SLOT','IS_TELEGRAM']))
-          for path in ['https://mail.lily.lat/','https://mail-api.lilyya.top/health_check','https://mail-api.lilyya.top/open_api/settings']:
-              try:
-                  with urllib.request.urlopen(path,timeout=12) as q: data=q.read().decode()
-                  if 'open_api' in path:
-                      a=json.loads(data)
-                      print('site version',a.get('version'),'private',a.get('needAuth'))
-                  elif 'health' in path: print('health ok',data.strip()=='OK')
-                  else:
-                      print('site frontend reachable',len(data)>100,'runtime overrides','app-config' in data)
-                      Config().feed(data)
-              except Exception as e:print('probe failed',getattr(e,'code','no response'))
-          PY
-      - name: Stage only verified public release files
+          npm install --ignore-scripts --no-audit --no-fund --no-save hash-wasm@4.12.0
+          unzip -q frontend.zip -d site
+          node <<'NODE'
+          const fs = require('node:fs');
+          const path = require('node:path');
+          const crypto = require('node:crypto');
+          const config={API_BASE:'https://mail-api.lilyya.top',DEFAULT_LANG:'zh',IS_TELEGRAM:false,CF_WEB_ANALY_TOKEN:'',GOOGLE_AD_CLIENT:'',GOOGLE_AD_SLOT:''};
+          const html=fs.readFileSync('site/index.html','utf8');
+          const marker='<script id="app-config" type="application/json">{}</script>';
+          if(!html.includes(marker))throw Error('Unsupported public config format');
+          fs.writeFileSync('site/index.html',html.replace(marker,marker.replace('{}',JSON.stringify(config))));
+          async function packageFiles(){
+           const hasher=await require('hash-wasm').createBLAKE3();
+           const manifest={};
+           for(const file of fs.readdirSync('site',{recursive:true})){
+            if(fs.lstatSync('site/'+file).isDirectory())continue;
+            const bytes=fs.readFileSync('site/'+file);
+            const sum=hasher.init().update(bytes.toString('base64')).update(path.extname(file).slice(1)).digest('hex').slice(0,32);
+            manifest['/'+file]={key:sum,sha256:crypto.createHash('sha256').update(bytes).digest('hex')};
+           }
+           console.log('Prepared',Object.keys(manifest).length,'static files');
+           fs.writeFileSync('manifest.json',JSON.stringify({config,manifest}));
+          }
+          packageFiles().catch(e=>{console.error(e);process.exitCode=1});
+          NODE
+      - name: Save public release manifest only
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: mail-official-v1.15.0
+          name: mail-pages-manifest
           retention-days: 1
-          path: |
-            worker.js
-            frontend.zip
+          path: manifest.json
