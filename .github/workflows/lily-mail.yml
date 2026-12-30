@@ -1,0 +1,49 @@
+name: Lily Mail release verification
+on:
+  push:
+    branches: ['lily/stable-mail-1.15.0']
+    paths: ['.github/workflows/lily-mail.yml']
+permissions:
+  contents: read
+jobs:
+  preflight:
+    if: github.repository == 'jacklilyhello/cloudflare_temp_email'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Verify official v1.15.0 distribution
+        shell: bash
+        run: |
+          set -euo pipefail
+          for file in worker.js frontend.zip; do
+            curl -qfsSL --retry 3 --proto '=https' --proto-redir '=https' --max-time 120 "https://github.com/dreamhunter2333/cloudflare_temp_email/releases/download/v1.15.0/$file" -o "$file"
+          done
+          echo 'c6d9592ae3be56c5e5d018231d57a31d74bb211de42116dccd17958733fe2244  worker.js' | sha256sum -c -
+          echo 'd1bf6b0c9bc1bdb728182aea12a67482132018313294029b647995955fef67e8  frontend.zip' | sha256sum -c -
+          unzip -tq frontend.zip
+      - name: Check existing deployment access without changing production
+        env:
+          CF_ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          HAS_MAIL_KEY: ${{ secrets.MAIL_PROCESSING_API_KEY != '' }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, re, urllib.request
+          account,token = os.getenv('CF_ACCOUNT','').strip(),os.getenv('CF_TOKEN','').strip()
+          print('Dedicated key present:',os.getenv('HAS_MAIL_KEY'))
+          if not re.fullmatch('[a-f0-9]{32}',account) or not token:raise SystemExit('No deployment access')
+          base='https://api.cloudflare.com/client/v4/accounts/'+account
+          for label,path in [('Worker','/workers/scripts/temp-email/settings'),('Pages','/pages/projects/temp-email-lily')]:
+              try:
+                  req=urllib.request.Request(base+path,headers={'Authorization':'Bearer '+token})
+                  with urllib.request.urlopen(req,timeout=20) as r: data=json.load(r)['result']
+                  print(label,'verified')
+                  if label=='Worker':
+                      db=next(b['id'] for b in data['bindings'] if b['name']=='DB' and b['type']=='d1')
+                      if not re.fullmatch('[a-f0-9-]{36}',db):raise ValueError()
+                      req=urllib.request.Request(base+'/d1/database/'+db,headers={'Authorization':'Bearer '+token})
+                      with urllib.request.urlopen(req,timeout=20) as r: json.load(r)
+                      print('D1 metadata verified')
+              except Exception as e:print(label,'check failed',getattr(e,'code','no response'))
+          PY
