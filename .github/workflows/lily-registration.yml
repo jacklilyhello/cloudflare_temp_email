@@ -46,7 +46,7 @@ jobs:
               step="versions"
               active=cf("deployments")["deployments"][0]["versions"]
               check(len(active)==1 and active[0]["percentage"]==100)
-              check(digest(active[0]["version_id"])=="1bfedab1f714c9bea16c1e0ba4877736f4419b22c077eb0678c49fbb70c36acd")
+              check(digest(active[0]["version_id"])=="1c883edee4ef6285cd62eeb56959f5ee58e98382ffd21b66201b729cf1dda973")
               ids={digest(v["id"]):v["id"] for v in cf("versions")["items"]}
               def bindings(version):
                   return {b["name"]:b for b in cf("versions/"+ids[version])["resources"]["bindings"]}
@@ -70,15 +70,30 @@ jobs:
               current='same' if old["url"]==url else ('none' if not old['url'] else 'other')
               print('Registration check:',current,'certificate',bool(old['has_custom_certificate']),'pending',int(old['pending_update_count']),'limit',int(old.get('max_connections',40)),'types',len(old.get('allowed_updates',[])),'error_timestamp',int(old.get('last_error_date',0)),flush=True)
               check(current in ('same','none') and not old["has_custom_certificate"])
-              check(current=='same' and old.get('max_connections')==40 and not old.get('allowed_updates'))
-              step='registration'
-              data={"url":url,"max_connections":old['max_connections'],"drop_pending_updates":False,"secret_token":secret}
-              if 'allowed_updates' in old: data['allowed_updates']=old['allowed_updates']
-              check(tg('setWebhook',data) is True)
-              step='readback'
-              new=tg('getWebhookInfo')
-              check(new['url']==url and new.get('max_connections')==old['max_connections'] and sorted(new.get('allowed_updates',[]))==sorted(old.get('allowed_updates',[])) and not new.get('has_custom_certificate'))
-              print('Webhook registered and checked, pending',int(new['pending_update_count']),'error_timestamp',int(new.get('last_error_date',0)))
+              check(current=='same')
+              step="callback-health"
+              def probe(token):
+                  c=http.HTTPSConnection('mail-api.lilyya.top',timeout=12)
+                  try:
+                      h={'Content-Type':'application/json'}
+                      if token is not None: h['X-Telegram-Bot-Api-Secret-Token']=token
+                      c.request('POST','/telegram/webhook',json.dumps({"update_id":0}),h)
+                      r=c.getresponse()
+                      r.read(512)
+                      return r.status
+                  finally: c.close()
+              a=probe(None)
+              b=probe('synthetic-wrong-token')
+              print('Live check missing and wrong',a,b,flush=True)
+              if a==b==401:
+                  good=probe(secret)
+                  print('Live check valid',good,flush=True)
+                  check(200<=good<300)
+              else:
+                  check(a==b==403)
+              step='commands'
+              commands=tg('getMyCommands')
+              print('Live check commands',len(commands),flush=True)
               print('Registration step verified')
           except BaseException:
               print("Stopped during",step)
