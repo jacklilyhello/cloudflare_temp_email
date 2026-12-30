@@ -26,31 +26,40 @@ jobs:
         run: |
           set -euo pipefail
           curl -qfsSL --proto '=https' --proto-redir '=https' --retry 2 'https://raw.githubusercontent.com/dreamhunter2333/cloudflare_temp_email/7145d48eecbba2d54dbff9f2eec1065ca381c93a/db/schema.sql' -o fixtures.sql
-          npm install --ignore-scripts --no-audit --no-fund --no-save miniflare@4.20260730.0
-          npm list miniflare --depth=0
-          node --input-type=module <<'NODE'
-          import {Miniflare} from 'miniflare';
+          timeout 60 node --input-type=module <<'NODE'
           import assert from 'node:assert/strict';
           import fs from 'node:fs';
+          import {registerHooks,createRequire} from 'node:module';
           import {randomBytes,createHmac} from 'node:crypto';
+          import {DatabaseSync} from 'node:sqlite';
+          registerHooks({resolve(id,ctx,next){if(id==='cloudflare:sockets')return {url:'data:text/javascript,export function connect(){throw Error("network disabled")}',shortCircuit:true};return next(id,ctx)}});
+          globalThis.fetch=async()=>{throw Error('External call in isolated test')};
+          globalThis.require=createRequire(import.meta.url);
+          fs.copyFileSync('worker.js','worker.mjs');
+          const worker=(await import('./worker.mjs')).default;
           const value=()=>randomBytes(32).toString('hex');
           const key=value(), tg=value(), adm=value();
           const domain='example.invalid';
-          const mf=new Miniflare({modules:[{type:'ESModule',path:'worker.js',contents:fs.readFileSync('worker.js','utf8')}],compatibilityDate:'2026-06-19',compatibilityFlags:['nodejs_compat'],
-            kvNamespaces:['KV'],d1Databases:['DB'],outboundService:()=>new Response(null,{status:503}),
-            bindings:{DEFAULT_LANG:'zh',DOMAINS:JSON.stringify([domain]),DEFAULT_DOMAINS:JSON.stringify([domain]),
+          const sqlite=new DatabaseSync(':memory:');
+          const db={prepare(q){const s=sqlite.prepare(q);let params=[];return {
+           bind(...values){params=values;return this},
+           async first(col){const item=s.get(...params);return !item?null:col?item[col]:item},
+           async all(){return {success:true,results:s.all(...params)}},
+           async run(){return {success:true,meta:s.run(...params)}}
+          }}};
+          const env={DB:db,KV:{},DEFAULT_LANG:'zh',DOMAINS:JSON.stringify([domain]),DEFAULT_DOMAINS:JSON.stringify([domain]),
              ADMIN_PASSWORDS:JSON.stringify([adm]),ADMIN_API_IP_WHITELIST:[],PASSWORDS:'[]',JWT_SECRET:key,
              ENABLE_MAIL_READ_STATUS:'true',ENABLE_RAW_MAIL_CHUNKS:'true',ENABLE_ADDRESS_EXPIRY:'false',
              ENABLE_REDEEM_CODE:'true',AI:{},ENABLE_MAIL_PROCESSING:'true',MAIL_PROCESSING_PROVIDER:'workers-ai',
              ENABLE_MAIL_PROCESSING_READ_FROM_SERVER:'true',ENABLE_CUSTOM_MAIL_PROCESSING:'false',
-             TELEGRAM_BOT_TOKEN:'0:'+value(),TG_BOT_INFO:'{}',TELEGRAM_WEBHOOK_SECRET:tg}});
+             TELEGRAM_BOT_TOKEN:'0:'+value(),TG_BOT_INFO:'{}',TELEGRAM_WEBHOOK_SECRET:tg};
           try{
-           const db=await mf.getD1Database('DB');
+           console.log('Testing the distribution with in-memory SQLite');
            const fixture=fs.readFileSync('fixtures.sql','utf8').replace(/^\s*--.*$/gm,'');
            for(const q of fixture.split(';').map(x=>x.trim()).filter(Boolean))await db.prepare(q).run();
            const settings=JSON.stringify({enableAllowList:true,allowList:['owner@'+domain]});
            await db.prepare("INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)").bind('ai_extract_settings',settings).run();
-           const get=(route,opts)=>mf.dispatchFetch('https://test.invalid'+route,opts);
+           const get=(route,opts)=>worker.fetch(new Request('https://test.invalid'+route,opts),env,{waitUntil(p){void p}});
            assert.equal(await (await get('/health_check')).text(),'OK');
            const pub=await (await get('/open_api/settings')).json();
            assert.equal(pub.needAuth,false);assert.equal(pub.enableMailReadStatus,true);assert.equal(pub.enableRedeemCode,true);assert.equal(pub.enableAddressExpiry,false);
@@ -75,5 +84,5 @@ jobs:
             const o=await r.json();assert.equal(o.enableMailProcessing,allow);assert.equal(o.enableCustomMailProcessing,false);assert.equal(o.enableMailProcessingReadFromServer,true);
             console.log('Isolated account policy passed, AI allowed:',allow);
            }
-          }finally{await mf.dispose()}
+          }finally{sqlite.close()}
           NODE
