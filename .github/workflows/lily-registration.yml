@@ -70,7 +70,15 @@ jobs:
               current='same' if old["url"]==url else ('none' if not old['url'] else 'other')
               print('Registration check:',current,'certificate',bool(old['has_custom_certificate']),'pending',int(old['pending_update_count']),'limit',int(old.get('max_connections',40)),'types',len(old.get('allowed_updates',[])),'error_timestamp',int(old.get('last_error_date',0)),flush=True)
               check(current in ('same','none') and not old["has_custom_certificate"])
-              pass
+              check(current=='same' and old.get('max_connections')==40 and not old.get('allowed_updates'))
+              step='registration'
+              data={"url":url,"max_connections":old['max_connections'],"drop_pending_updates":False,"secret_token":secret}
+              if 'allowed_updates' in old: data['allowed_updates']=old['allowed_updates']
+              check(tg('setWebhook',data) is True)
+              step='readback'
+              new=tg('getWebhookInfo')
+              check(new['url']==url and new.get('max_connections')==old['max_connections'] and sorted(new.get('allowed_updates',[]))==sorted(old.get('allowed_updates',[])) and not new.get('has_custom_certificate'))
+              print('Webhook registered and checked, pending',int(new['pending_update_count']),'error_timestamp',int(new.get('last_error_date',0)))
               print('Registration step verified')
           except BaseException:
               print("Stopped during",step)
