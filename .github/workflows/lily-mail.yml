@@ -26,7 +26,7 @@ jobs:
         run: |
           set -euo pipefail
           curl -qfsSL --proto '=https' --proto-redir '=https' --retry 2 'https://raw.githubusercontent.com/dreamhunter2333/cloudflare_temp_email/7145d48eecbba2d54dbff9f2eec1065ca381c93a/db/schema.sql' -o fixtures.sql
-          timeout 60 node --input-type=module <<'NODE'
+          cat > test.mjs <<'NODE'
           import assert from 'node:assert/strict';
           import fs from 'node:fs';
           import {registerHooks,createRequire} from 'node:module';
@@ -85,5 +85,9 @@ jobs:
             const o=await r.json();assert.equal(o.enableMailProcessing,allow);assert.equal(o.enableCustomMailProcessing,false);assert.equal(o.enableMailProcessingReadFromServer,true);
             console.log('Isolated account policy passed, AI allowed:',allow);
            }
+          fs.writeFileSync('results.txt','Public and admin access, callback 401/401/200, AI owner allowed + other denied OK\\n');
           }finally{sqlite.close()}
           NODE
+          timeout 60 node test.mjs
+          test -s results.txt
+          cat results.txt
