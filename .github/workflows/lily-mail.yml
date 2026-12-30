@@ -11,6 +11,31 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 8
     steps:
+      - name: Check the pinned official release and previous sync state
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import urllib.request as net, json, re
+          api='https://api.github.com/repos/'
+          def repo(path):
+              with net.urlopen(net.Request(api+path,headers={'Accept':'application/vnd.github+json','User-Agent':'lily-mail-release-check'}),timeout=20) as f:
+                  return json.load(f)
+          old=repo("jacklilyhello/cloudflare_temp_email/actions/workflows/sync.yaml")
+          print("Legacy job state",old["state"],flush=True)
+          assert old["state"] in ('disabled_inactivity','disabled_manually','disabled_fork','deleted')
+          upstream='dreamhunter2333/cloudflare_temp_email/'
+          rel=repo(upstream+'releases/latest')
+          tag=rel['tag_name']
+          assert not rel['draft'] and not rel['prerelease'] and re.fullmatch(r'v[0-9]+\.[0-9]+\.[0-9]+',tag)
+          assert tag=='v1.15.0' and rel['id']==472543305
+          commit=repo(upstream+'commits/'+tag)['sha']
+          assert commit=='7145d48eecbba2d54dbff9f2eec1065ca381c93a'
+          digests={a['name']:a['digest'] for a in rel['assets'] if a['state']=='uploaded'}
+          assert digests['worker.js']=='sha256:c6d9592ae3be56c5e5d018231d57a31d74bb211de42116dccd17958733fe2244'
+          assert digests['frontend.zip']=='sha256:d1bf6b0c9bc1bdb728182aea12a67482132018313294029b647995955fef67e8'
+          print('Verified stable release',tag,commit)
+          PY
       - name: Verify official v1.15.0 distribution
         shell: bash
         run: |
@@ -21,6 +46,44 @@ jobs:
           echo 'c6d9592ae3be56c5e5d018231d57a31d74bb211de42116dccd17958733fe2244  worker.js' | sha256sum -c -
           echo 'd1bf6b0c9bc1bdb728182aea12a67482132018313294029b647995955fef67e8  frontend.zip' | sha256sum -c -
           unzip -tq frontend.zip
+      - name: Prepare direct upload manifest for official static assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm install --ignore-scripts --no-audit --no-fund --no-save hash-wasm@4.12.0
+          unzip -q frontend.zip -d site
+          node <<'NODE'
+          const fs = require('node:fs');
+          const path = require('node:path');
+          const crypto = require('node:crypto');
+          const config={API_BASE:'https://mail-api.lilyya.top',DEFAULT_LANG:'zh',IS_TELEGRAM:false,CF_WEB_ANALY_TOKEN:'',GOOGLE_AD_CLIENT:'',GOOGLE_AD_SLOT:''};
+          const html=fs.readFileSync('site/index.html','utf8');
+          const marker='<script id="app-config" type="application/json">{}</script>';
+          if(!html.includes(marker))throw Error('Unsupported public config format');
+          fs.writeFileSync('site/index.html',html.replace(marker,marker.replace('{}',JSON.stringify(config))));
+          async function packageFiles(){
+           const hasher=await require('hash-wasm').createBLAKE3();
+           const manifest={};
+           for(const file of fs.readdirSync('site',{recursive:true})){
+            if(fs.lstatSync('site/'+file).isDirectory())continue;
+            const bytes=fs.readFileSync('site/'+file);
+            const sum=hasher.init().update(bytes.toString('base64')).update(path.extname(file).slice(1)).digest('hex').slice(0,32);
+            manifest['/'+file]={key:sum,sha256:crypto.createHash('sha256').update(bytes).digest('hex')};
+           }
+           console.log('Prepared',Object.keys(manifest).length,'static files');
+           fs.writeFileSync('manifest.json',JSON.stringify({config,manifest}));
+          }
+          packageFiles().catch(e=>{console.error(e);process.exitCode=1});
+          NODE
+      - name: Save public release files and asset manifest
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: mail-pages-manifest
+          retention-days: 1
+          path: |
+            manifest.json
+            frontend.zip
+            worker.js
       - name: Confirm release behavior with synthetic accounts and no outbound services
         shell: bash
         run: |
@@ -85,7 +148,7 @@ jobs:
             const o=await r.json();assert.equal(o.enableMailProcessing,allow);assert.equal(o.enableCustomMailProcessing,false);assert.equal(o.enableMailProcessingReadFromServer,true);
             console.log('Isolated account policy passed, AI allowed:',allow);
            }
-          fs.writeFileSync('results.txt','Public and admin access, callback 401/401/200, AI owner allowed + other denied OK\\n');
+          fs.writeFileSync('results.txt','Public and admin access, callback 401/401/200, AI owner allowed + other denied OK\n');
           }finally{sqlite.close()}
           NODE
           timeout 60 node test.mjs
